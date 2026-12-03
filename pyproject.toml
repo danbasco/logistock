@@ -1,0 +1,24 @@
+# Configuração de ferramentas do repositório (não é um pacote instalável).
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+extend-exclude = ["**/migrations/versions", "docs"]  # gerado pelo Alembic / trechos ilustrativos
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "ASYNC", "S", "BLE"]
+ignore = ["S101"]  # assert é permitido nos testes
+
+[tool.ruff.lint.per-file-ignores]
+"loadtest/*" = ["S311"]   # random é ok para gerar carga
+"**/tests/*" = ["S311"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["logistock_common", "app"]
+
+# pytest da RAIZ (tests/e2e e tests/consistency, contra o gateway em execução).
+# Cada serviço tem o próprio services/<svc>/pytest.ini.
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"

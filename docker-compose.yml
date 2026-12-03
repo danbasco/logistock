@@ -1,0 +1,358 @@
+# =====================================================================
+# LogiStock - topologia completa (Docker Compose v2+)
+#
+#   cp .env.example .env
+#   docker compose up -d --build
+#   docker compose up -d --scale inventory-service=3        # escalar
+#   docker compose --profile loadtest up -d locust           # gerador de carga
+#
+# Gateway ......... http://localhost:8080   (Swagger: /pedidos/docs, /estoque/docs, ...)
+# RabbitMQ UI ..... http://localhost:15672
+# Prometheus ...... http://localhost:9090
+# Grafana ......... http://localhost:3000
+# Locust .......... http://localhost:8089   (perfil loadtest)
+# =====================================================================
+
+name: ${COMPOSE_PROJECT_NAME:-logistock}
+
+# ---------------------------------------------------------------------
+# Blocos reutilizáveis (YAML anchors)
+# ---------------------------------------------------------------------
+x-app-env: &app-env
+  ENVIRONMENT: ${ENVIRONMENT:-dev}
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  REDIS_URL: redis://redis:6379/0
+  RABBITMQ_URL: amqp://${RABBITMQ_USER:?defina RABBITMQ_USER}:${RABBITMQ_PASSWORD:?defina RABBITMQ_PASSWORD}@rabbitmq:5672/
+  DB_POOL_SIZE: ${DB_POOL_SIZE:-5}
+  DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-5}
+  UVICORN_WORKERS: ${UVICORN_WORKERS:-1}
+
+x-infra-deps: &infra-deps
+  postgres: { condition: service_healthy }
+  redis: { condition: service_healthy }
+  rabbitmq: { condition: service_healthy }
+
+x-api: &api
+  restart: unless-stopped
+  networks: [backend]
+  expose: ["8000"]
+  depends_on: *infra-deps
+  healthcheck:
+    test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+    interval: 10s
+    timeout: 3s
+    retries: 5
+    start_period: 30s
+  stop_grace_period: 15s
+  logging: &default-logging
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+
+x-worker: &worker
+  restart: unless-stopped
+  networks: [backend]
+  expose: ["9000"]
+  command: ["python", "-m", "app.worker"]
+  stop_grace_period: 20s
+  logging: *default-logging
+
+x-api-resources: &api-resources
+  resources:
+    limits:
+      cpus: "${API_CPUS:-1.0}"
+      memory: ${API_MEMORY:-512M}
+
+services:
+  # ===================================================================
+  # Infraestrutura
+  # ===================================================================
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    networks: [backend]
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?defina POSTGRES_PASSWORD}
+      POSTGRES_DB: postgres
+      PRODUCT_DB_PASSWORD: ${PRODUCT_DB_PASSWORD:?defina PRODUCT_DB_PASSWORD}
+      INVENTORY_DB_PASSWORD: ${INVENTORY_DB_PASSWORD:?defina INVENTORY_DB_PASSWORD}
+      ORDER_DB_PASSWORD: ${ORDER_DB_PASSWORD:?defina ORDER_DB_PASSWORD}
+      SHIPMENT_DB_PASSWORD: ${SHIPMENT_DB_PASSWORD:?defina SHIPMENT_DB_PASSWORD}
+      AUDIT_DB_PASSWORD: ${AUDIT_DB_PASSWORD:?defina AUDIT_DB_PASSWORD}
+    command:
+      - postgres
+      - -c
+      - max_connections=${POSTGRES_MAX_CONNECTIONS:-300}
+      - -c
+      - shared_buffers=256MB
+      - -c
+      - log_min_duration_statement=500   # loga consultas lentas (>500 ms)
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./postgres/init-databases.sh:/docker-entrypoint-initdb.d/10-init-databases.sh:ro
+    ports: ["127.0.0.1:5432:5432"]          # só para desenvolvimento local / DBeaver
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    logging: *default-logging
+
+  redis:
+    image: redis:8-alpine
+    restart: unless-stopped
+    networks: [backend]
+    # Todas as chaves do LogiStock têm TTL; volatile-lru nunca despeja chave sem TTL.
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "256mb", "--maxmemory-policy", "volatile-lru"]
+    ports: ["127.0.0.1:6379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    logging: *default-logging
+
+  rabbitmq:
+    image: rabbitmq:4-management-alpine
+    hostname: rabbitmq                    # o nome do nó (e os dados no volume) dependem do hostname
+    restart: unless-stopped
+    networks: [backend]
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:?defina RABBITMQ_USER}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?defina RABBITMQ_PASSWORD}
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+      - ./rabbitmq/enabled_plugins:/etc/rabbitmq/enabled_plugins:ro
+      - ./rabbitmq/rabbitmq.conf:/etc/rabbitmq/conf.d/20-logistock.conf:ro
+    ports:
+      - "127.0.0.1:5672:5672"             # AMQP (dev local)
+      - "127.0.0.1:15672:15672"           # painel de gerenciamento
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+      start_period: 20s
+    logging: *default-logging
+
+  # ===================================================================
+  # Gateway
+  # ===================================================================
+  nginx:
+    image: nginx:1.28-alpine
+    restart: unless-stopped
+    networks: [backend]
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    ports: ["${GATEWAY_PORT:-8080}:80"]
+    depends_on:
+      product-service: { condition: service_healthy }
+      inventory-service: { condition: service_healthy }
+      order-service: { condition: service_healthy }
+      shipment-service: { condition: service_healthy }
+      audit-service: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    logging: *default-logging
+
+  # ===================================================================
+  # Microsserviços - APIs (escaláveis com --scale)
+  # ===================================================================
+  product-service:
+    <<: *api
+    build: { context: ., dockerfile: services/product/Dockerfile }
+    image: logistock/product-service:dev
+    environment:
+      <<: *app-env
+      SERVICE_NAME: product-service
+      RUN_MIGRATIONS: "true"
+      DATABASE_URL: postgresql+asyncpg://product_user:${PRODUCT_DB_PASSWORD}@postgres:5432/product_db
+    deploy:
+      replicas: ${PRODUCT_REPLICAS:-1}
+      <<: *api-resources
+
+  inventory-service:
+    <<: *api
+    build: { context: ., dockerfile: services/inventory/Dockerfile }
+    image: logistock/inventory-service:dev
+    environment:
+      <<: *app-env
+      SERVICE_NAME: inventory-service
+      RUN_MIGRATIONS: "true"
+      DATABASE_URL: postgresql+asyncpg://inventory_user:${INVENTORY_DB_PASSWORD}@postgres:5432/inventory_db
+    deploy:
+      replicas: ${INVENTORY_REPLICAS:-1}
+      <<: *api-resources
+
+  order-service:
+    <<: *api
+    build: { context: ., dockerfile: services/order/Dockerfile }
+    image: logistock/order-service:dev
+    environment:
+      <<: *app-env
+      SERVICE_NAME: order-service
+      RUN_MIGRATIONS: "true"
+      DATABASE_URL: postgresql+asyncpg://order_user:${ORDER_DB_PASSWORD}@postgres:5432/order_db
+      PRODUCT_SERVICE_URL: http://product-service:8000
+    deploy:
+      replicas: ${ORDER_REPLICAS:-1}
+      <<: *api-resources
+
+  shipment-service:
+    <<: *api
+    build: { context: ., dockerfile: services/shipment/Dockerfile }
+    image: logistock/shipment-service:dev
+    environment:
+      <<: *app-env
+      SERVICE_NAME: shipment-service
+      RUN_MIGRATIONS: "true"
+      DATABASE_URL: postgresql+asyncpg://shipment_user:${SHIPMENT_DB_PASSWORD}@postgres:5432/shipment_db
+    deploy:
+      replicas: ${SHIPMENT_REPLICAS:-1}
+      <<: *api-resources
+
+  audit-service:
+    <<: *api
+    build: { context: ., dockerfile: services/audit/Dockerfile }
+    image: logistock/audit-service:dev
+    environment:
+      <<: *app-env
+      SERVICE_NAME: audit-service
+      RUN_MIGRATIONS: "true"
+      DATABASE_URL: postgresql+asyncpg://audit_user:${AUDIT_DB_PASSWORD}@postgres:5432/audit_db
+    deploy:
+      replicas: ${AUDIT_REPLICAS:-1}
+      <<: *api-resources
+
+  # ===================================================================
+  # Microsserviços - workers (consumidores de eventos + relay do outbox)
+  # Mesma imagem da API, outro comando. Sobem depois da API saudável,
+  # garantindo que as migrações já rodaram.
+  # ===================================================================
+  inventory-worker:
+    <<: *worker
+    build: { context: ., dockerfile: services/inventory/Dockerfile }
+    image: logistock/inventory-service:dev
+    environment:
+      <<: *app-env
+      SERVICE_NAME: inventory-worker
+      DATABASE_URL: postgresql+asyncpg://inventory_user:${INVENTORY_DB_PASSWORD}@postgres:5432/inventory_db
+    depends_on:
+      <<: *infra-deps
+      inventory-service: { condition: service_healthy }
+
+  order-worker:
+    <<: *worker
+    build: { context: ., dockerfile: services/order/Dockerfile }
+    image: logistock/order-service:dev
+    environment:
+      <<: *app-env
+      SERVICE_NAME: order-worker
+      DATABASE_URL: postgresql+asyncpg://order_user:${ORDER_DB_PASSWORD}@postgres:5432/order_db
+    depends_on:
+      <<: *infra-deps
+      order-service: { condition: service_healthy }
+
+  shipment-worker:
+    <<: *worker
+    build: { context: ., dockerfile: services/shipment/Dockerfile }
+    image: logistock/shipment-service:dev
+    environment:
+      <<: *app-env
+      SERVICE_NAME: shipment-worker
+      DATABASE_URL: postgresql+asyncpg://shipment_user:${SHIPMENT_DB_PASSWORD}@postgres:5432/shipment_db
+    depends_on:
+      <<: *infra-deps
+      shipment-service: { condition: service_healthy }
+
+  audit-worker:
+    <<: *worker
+    build: { context: ., dockerfile: services/audit/Dockerfile }
+    image: logistock/audit-service:dev
+    environment:
+      <<: *app-env
+      SERVICE_NAME: audit-worker
+      DATABASE_URL: postgresql+asyncpg://audit_user:${AUDIT_DB_PASSWORD}@postgres:5432/audit_db
+    depends_on:
+      <<: *infra-deps
+      audit-service: { condition: service_healthy }
+
+  # ===================================================================
+  # Observabilidade
+  # ===================================================================
+  prometheus:
+    image: prom/prometheus:v3.7.3
+    restart: unless-stopped
+    networks: [backend]
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=7d
+      - --web.enable-lifecycle
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    ports: ["127.0.0.1:9090:9090"]
+    logging: *default-logging
+
+  grafana:
+    image: grafana/grafana:12.3.0
+    restart: unless-stopped
+    networks: [backend]
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?defina GRAFANA_ADMIN_PASSWORD}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports: ["127.0.0.1:3000:3000"]
+    depends_on: [prometheus]
+    logging: *default-logging
+
+  postgres-exporter:
+    image: prometheuscommunity/postgres-exporter:v0.18.1
+    restart: unless-stopped
+    networks: [backend]
+    environment:
+      DATA_SOURCE_NAME: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD}@postgres:5432/postgres?sslmode=disable
+    depends_on:
+      postgres: { condition: service_healthy }
+    logging: *default-logging
+
+  redis-exporter:
+    image: oliver006/redis_exporter:v1.80.0
+    restart: unless-stopped
+    networks: [backend]
+    environment:
+      REDIS_ADDR: redis://redis:6379
+    depends_on:
+      redis: { condition: service_healthy }
+    logging: *default-logging
+
+  # ===================================================================
+  # Gerador de carga (só sobe com --profile loadtest)
+  # ===================================================================
+  locust:
+    image: locustio/locust:2.47.0
+    profiles: [loadtest]
+    networks: [backend]
+    command: ["-f", "/mnt/locust/locustfile.py", "--host", "http://nginx"]
+    volumes:
+      - ./loadtest:/mnt/locust:ro
+    ports: ["127.0.0.1:8089:8089"]
+    depends_on:
+      nginx: { condition: service_healthy }
+
+networks:
+  backend:
+    driver: bridge
+
+volumes:
+  postgres-data:
+  rabbitmq-data:
+  prometheus-data:
+  grafana-data:

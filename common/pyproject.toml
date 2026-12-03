@@ -1,0 +1,14 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "logistock-common"
+version = "0.1.0"
+description = "Código compartilhado dos microsserviços LogiStock (config, logs, métricas, DB, mensageria, outbox, idempotência, resiliência)"
+requires-python = ">=3.13"
+# As versões fixas ficam em common/requirements.txt; aqui não repetimos para evitar conflito.
+dependencies = []
+
+[tool.setuptools.packages.find]
+include = ["logistock_common*"]

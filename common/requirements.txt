@@ -1,0 +1,25 @@
+# Dependências de runtime compartilhadas por TODOS os microsserviços.
+# Versões fixas (==) para builds reprodutíveis. Atualize em conjunto e rode os testes.
+
+# --- Web / API ---
+fastapi==0.165.0
+uvicorn[standard]==0.55.0          # inclui uvloop + httptools (Linux) -> melhor throughput
+pydantic==2.14.4
+pydantic-settings==2.16.3          # configuração por variáveis de ambiente / .env
+
+# --- Banco de dados ---
+sqlalchemy[asyncio]==2.1.9         # o extra [asyncio] instala o greenlet (obrigatório no 2.1)
+asyncpg==0.32.0
+alembic==1.20.1
+
+# --- Mensageria / cache ---
+aio-pika==10.2.3
+redis==8.2.0                       # redis-py com redis.asyncio (aioredis está descontinuado)
+
+# --- Resiliência / HTTP entre serviços ---
+tenacity==9.2.1
+httpx==0.29.0
+
+# --- Observabilidade ---
+prometheus-client==0.26.0
+structlog==26.1.0

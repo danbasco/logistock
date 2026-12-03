@@ -1,0 +1,6 @@
+* text=auto
+# Scripts executados dentro de contêineres Linux precisam de LF
+*.sh text eol=lf
+Dockerfile text eol=lf
+*.conf text eol=lf
+enabled_plugins text eol=lf

@@ -1,0 +1,6 @@
+# Dependências do serviço. O caminho do -r é relativo a ESTE arquivo
+# (funciona tanto no host quanto dentro da imagem Docker).
+-r ../../common/requirements.txt
+
+# Dependências específicas deste serviço (adicione abaixo, sempre com ==).
+# O cálculo de rotas usa apenas a stdlib (concurrent.futures.ProcessPoolExecutor).

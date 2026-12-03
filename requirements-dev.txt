@@ -1,0 +1,16 @@
+# Ambiente de desenvolvimento local (.venv): tudo que os serviços usam + testes,
+# geração de carga e qualidade de código.
+-r common/requirements.txt
+-e ./common
+
+# --- Testes ---
+pytest==9.2.0
+pytest-asyncio==1.5.0
+pytest-cov==7.1.0
+asgi-lifespan==2.1.0               # executa o lifespan do FastAPI em testes com httpx.ASGITransport
+
+# --- Carga ---
+locust==2.47.0
+
+# --- Qualidade ---
+ruff==0.17.6

@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Segredos / ambiente
+.env
+.env.*
+!.env.example
+services/*/.env
+
+# Resultados de experimentos (versione só o que for para o artigo)
+loadtest/results/
+
+# IDE / SO
+.vscode/*
+!.vscode/settings.json
+.idea/
+.DS_Store
+Thumbs.db
+
+# Documentos de guia
+docs/
